@@ -1,9 +1,20 @@
+import cmd
 import customtkinter as ctk
 import tkinter as tk
 from tkinter import messagebox
 import winreg
 import threading
 import ctypes
+import os
+import sys
+import time
+import subprocess
+try:
+    import psutil
+    PSUTIL_OK = True
+except ImportError:
+    PSUTIL_OK = False
+
 
 def is_admin():
     try:
@@ -30,7 +41,7 @@ ctk.set_default_color_theme("blue")
 
 # ─── Тексты (оставляем только необходимые) ───────────────────────────────
 T = {
-    "title": "Реестр Unlocker",
+    "title": "FRRUnlocker",
     "categories_title": "Категории",
     "select_category": "Выберите категорию",
     "status_title": "Журнал",
@@ -54,31 +65,174 @@ CATEGORIES = [
     "Реестр → IFEO",
     "Реестр → DisallowRun",
     "Системные политики",
-    "Автозагрузка",
+    "Autorun Pro",
     "Обход ограничений",
     "Питание",
     "Операции с пользователями",
     "Инструменты",
+    "USB / Съёмные носители",
     "О программе"
 ]
+POLICIES_EXPLORER = {
+    "NoRun": {
+        "desc": "Блокировка окна «Выполнить» (Win+R)",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "value": "NoRun",
+        "block": 1
+    },
+    "NoFind": {
+        "desc": "Блокировка поиска в пуске",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "value": "NoFind",
+        "block": 1
+    },
+    "NoDrives": {
+        "desc": "Скрытие дисков из проводника",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "value": "NoDrives",
+        "block": lambda v: v != 0  # любое ненулевое значение скрывает диски
+    },
+    "NoViewOnDrive": {
+        "desc": "Блокировка доступа к дискам",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "value": "NoViewOnDrive",
+        "block": lambda v: v != 0
+    },
+    "NoControlPanel": {
+        "desc": "Блокировка Панели управления и Параметры",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "value": "NoControlPanel",
+        "block": 1
+    },
+    "NoFolderOptions": {
+        "desc": "Блокировка «Параметры папок»",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "value": "NoFolderOptions",
+        "block": 1
+    },
+    "NoContextMenu": {
+        "desc": "Блокировка контекстного меню (в некоторых местах)",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "value": "NoContextMenu",  # иногда NoContextMenusInStart
+        "block": 1
+    },
+    "NoTrayContextMenu": {
+        "desc": "Блокировка контекстного меню панели задач",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "value": "NoTrayContextMenu",
+        "block": 1
+    },
+    "NoClose": {
+        "desc": "Скрытие пункта выключения/перезагрузки",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "value": "NoClose",
+        "block": 1
+    },
+    "NoCommonGroups": {
+        "desc": "Скрытие общих групп в меню Пуск",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "value": "NoCommonGroups",
+        "block": 1
+    },
+    "NoWinKeys": {
+        "desc": "Отключение клавиши Win",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "value": "NoWinKeys",
+        "block": 1
+    },
+    "NoChangingWallPaper": {
+        "desc": "Запрет смены обоев",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "value": "NoChangingWallPaper",
+        "block": 1
+    },
+    "NoSetTaskbar": {
+        "desc": "Запрет изменений панели задач",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+        "value": "NoSetTaskbar",
+        "block": 1
+    },
+    # Из System ветки
+    "DisableTaskMgr": {
+        "desc": "Блокировка диспетчера задач",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
+        "value": "DisableTaskMgr",
+        "block": 1
+    },
+    "DisableRegistryTools": {
+        "desc": "Блокировка regedit и regedt32",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
+        "value": "DisableRegistryTools",
+        "block": 1
+    },
+    "DisableCMD": {
+        "desc": "Блокировка cmd.exe (и иногда bat)",
+        "path": r"Software\Policies\Microsoft\Windows\System",
+        "value": "DisableCMD",
+        "block": lambda v: v in (1, 2)  # 1 - cmd, 2 - cmd + скрипты
+    },
+    # Другие, которые реже, но можно добавить
+    "DisableLockWorkstation": {
+        "desc": "Запрет блокировки рабочего стола (Win+L)",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
+        "value": "DisableLockWorkstation",
+        "block": 1
+    },
+    "DisableChangePassword": {
+        "desc": "Запрет смены пароля",
+        "path": r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
+        "value": "DisableChangePassword",
+        "block": 1
+    },
+
+}
 
 class RegistryUnlocker(ctk.CTk):
+
+
+
 
 
     def __init__(self):
         super().__init__()
         self.title(T["title"])
         self.geometry("1000x650")
-        
-        # Делаем окно растягиваемым
         self.resizable(True, True)
-        self.grid_columnconfigure(0, weight=0)     # левая панель - фиксированная
-        self.grid_columnconfigure(1, weight=1)     # центр - растягивается
-        self.grid_columnconfigure(2, weight=0)     # правая панель - фиксированная
-        self.grid_rowconfigure(0, weight=1)
+        self.current_debugger_cmd = ""
+        self.selected_processes = set()
+        
 
-        # ─── Левая панель ─────────────────────────────────────
-        self.left_frame = ctk.CTkFrame(self, width=220, corner_radius=0)
+        # Проверяем права один раз
+        self.admin_mode = self.is_admin()
+
+        # ─── Верхняя панель с предупреждением (если нет прав) ───────────────
+        if not self.admin_mode:
+            top_frame = ctk.CTkFrame(self, fg_color="#1e293b", corner_radius=0)
+            top_frame.pack(fill="x", pady=0, padx=0)  # pack сверху
+
+            warning_text = (
+                "Программа запущена без прав администратора.\n"
+                "Многие функции (создание пользователей, очистка реестра и т.д.) будут недоступны."
+            )
+            ctk.CTkLabel(top_frame, text=warning_text, text_color="#f87171", 
+                         font=("Segoe UI", 13), justify="center").pack(pady=10)
+
+            ctk.CTkButton(top_frame, text="Перезапустить с правами администратора",
+                          fg_color="#22c55e", hover_color="#16a34a",
+                          command=self.restart_as_admin).pack(pady=(0, 10))
+
+        # ─── Основной контейнер для grid-раскладки ───────────────────────────
+        main_container = ctk.CTkFrame(self, fg_color="transparent")
+        main_container.pack(fill="both", expand=True)
+
+        # Настраиваем grid внутри main_container
+        main_container.grid_columnconfigure(0, weight=0)      # левая панель
+        main_container.grid_columnconfigure(1, weight=1)      # центр
+        main_container.grid_columnconfigure(2, weight=0)      # правая панель
+        main_container.grid_rowconfigure(0, weight=1)
+
+        # ─── Левая панель ────────────────────────────────────────────────────
+        self.left_frame = ctk.CTkFrame(main_container, width=220, corner_radius=0)
         self.left_frame.grid(row=0, column=0, sticky="nsew")
         self.left_frame.grid_propagate(False)
 
@@ -102,8 +256,8 @@ class RegistryUnlocker(ctk.CTk):
             btn.pack(fill="x", padx=12, pady=3)
             self.category_buttons.append(btn)
 
-        # ─── Центральная область ──────────────────────────────
-        self.center_frame = ctk.CTkScrollableFrame(self, corner_radius=0)
+        # ─── Центральная область ─────────────────────────────────────────────
+        self.center_frame = ctk.CTkScrollableFrame(main_container, corner_radius=0)
         self.center_frame.grid(row=0, column=1, sticky="nsew", padx=1)
 
         self.center_title = ctk.CTkLabel(
@@ -121,8 +275,8 @@ class RegistryUnlocker(ctk.CTk):
         # Первоначальная категория
         self.select_category(CATEGORIES[0])
 
-        # ─── Правая панель (лог) ──────────────────────────────
-        self.right_frame = ctk.CTkFrame(self, width=300, corner_radius=0)
+        # ─── Правая панель (лог) ─────────────────────────────────────────────
+        self.right_frame = ctk.CTkFrame(main_container, width=300, corner_radius=0)
         self.right_frame.grid(row=0, column=2, sticky="nsew")
         self.right_frame.grid_propagate(False)
 
@@ -136,6 +290,8 @@ class RegistryUnlocker(ctk.CTk):
 
         ctk.CTkButton(btn_frame, text=T["clear_log"], command=self.clear_log).pack(side="left", padx=8)
         ctk.CTkButton(btn_frame, text=T["exit"], fg_color="#c53030", hover_color="#9b2c2c", command=self.quit).pack(side="right", padx=8)
+
+
 
     def create_action_button(self, parent, text, command, **kwargs):
         default = {
@@ -215,6 +371,15 @@ class RegistryUnlocker(ctk.CTk):
             hover_color="#b91c1c",
             text_color="white"
             )
+            self.create_action_button(
+                self.center_frame,
+                text="Открыть в regedit (IFEO)",
+                command=lambda: self.open_regedit_to_path(
+                    r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
+                ),
+                fg_color="#0ea5e9",
+                hover_color="#0284c7"
+            )
 
         elif category == "Реестр → DisallowRun":
             self.create_action_button(
@@ -231,6 +396,15 @@ class RegistryUnlocker(ctk.CTk):
             fg_color="#dc2626",
             hover_color="#b91c1c",
             text_color="white"
+            )
+            self.create_action_button(
+                self.center_frame,
+                text="Открыть в regedit (HKLM DisallowRun)",
+                command=lambda: self.open_regedit_to_path(
+                    r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+                ),
+                fg_color="#0ea5e9",
+                hover_color="#0284c7"
             )
 
         elif category == "Обход ограничений":
@@ -256,6 +430,18 @@ class RegistryUnlocker(ctk.CTk):
             hover_color="#d97706"
             )
 
+            self.create_action_button(
+                self.center_frame,
+                text="Заменить sethc.exe на cmd.exe",
+                command=self.replace_sethc,
+                fg_color="#ef4444",
+                hover_color="#dc2626",
+                text_color="white"
+            )
+
+
+
+
         elif category == "Системные политики":
             self.create_action_button(
             self.center_frame,
@@ -272,47 +458,184 @@ class RegistryUnlocker(ctk.CTk):
             hover_color="#b91c1c",
             text_color="white"
             )
+            self.create_action_button(
+            self.center_frame,
+            text="Открыть в regedit (Explorer Policies)",
+            command=lambda: self.open_regedit_to_path(
+                r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+            ),
+            fg_color="#0ea5e9",
+            hover_color="#0284c7"
+            )
+            self.create_action_button(
+                    self.center_frame,
+                    text="Сканировать все ограничения",
+                    command=self.scan_all_explorer_policies,
+                    fg_color="#a855f7",
+                    hover_color="#9333ea",
+                    font=("Segoe UI", 16, "bold"),
+                    height=50
+                )
+
 
         elif category == "Инструменты":
             self.create_action_button(
-            self.center_frame,
-            text="Проверить права администратора",
-            command=self.check_admin_rights,
-            fg_color="#64748b",
-            hover_color="#475569"
+                self.center_frame,
+                text="Проверить права администратора",
+                command=self.check_admin_rights,
+                fg_color="#64748b",
+                hover_color="#475569"
             )
             self.create_action_button(
-            self.center_frame,
-            text="Очистить журнал",
-            command=self.clear_log,
-            fg_color="#6b7280",
-            hover_color="#4b5563"
+                self.center_frame,
+                text="Очистить журнал",
+                command=self.clear_log,
+                fg_color="#6b7280",
+                hover_color="#4b5563"
             )
 
-        elif category == "Автозагрузка":
+
+            self.create_action_button(
+                self.center_frame,
+                text="Debugger Manager",
+                command=self.open_debugger_manager,
+                fg_color="#8b5cf6",
+                hover_color="#7c3aed",
+                font=("Segoe UI", 16, "bold"),
+                height=50
+            )
+
+            self.create_action_button(
+                self.center_frame,
+                text="Вернуть язык системы (en-US)",
+                command=self.reset_system_language,
+                fg_color="#8b5cf6",
+                hover_color="#7c3aed"
+            )
+            self.create_action_button(
+                self.center_frame,
+                text="Вернуть стандартный шрифт",
+                command=self.reset_system_font,
+                fg_color="#8b5cf6",
+                hover_color="#7c3aed"
+            )
+            self.create_action_button(
+                self.center_frame,
+                text="Включить UAC",
+                command=self.enable_uac,
+                fg_color="#22c55e",
+                hover_color="#16a34a"
+            )
+
+            self.create_action_button(
+                self.center_frame,
+                text="Добавить в автозагрузку",
+                command=self.add_to_startup,
+                fg_color="#8b5cf6",
+                hover_color="#7c3aed"
+            )
+            self.create_action_button(
+                self.center_frame,
+                text="Удалить из автозагрузки",
+                command=self.remove_from_startup,
+                fg_color="#dc2626",
+                hover_color="#b91c1c",
+                text_color="white"
+            )
+            self.create_action_button(
+                self.center_frame,
+                text="Открыть Task Manager (v0.2, внешний, на python, в разработке)",
+                command=self.open_taskmgr_v2,
+                fg_color="#2563eb",
+                hover_color="#1d4ed8"
+            )
+            self.create_action_button(
+                self.center_frame,
+                text="Открыть Task Manager (v0.1, внутри этого кода, в разработке)",
+                command=self.open_task_manager,
+                fg_color="#2563eb",
+                hover_color="#1d4ed8"
+            )
+        
+
+        elif category == "USB / Съёмные носители":
+            self.create_action_button(
+                self.center_frame,
+                text="Сканировать USB-политики",
+                command=self.scan_usb_policies,
+                fg_color="#8b5cf6",
+                hover_color="#7c3aed"
+            )
+            
+            self.create_action_button(
+                self.center_frame,
+                text="Разрешить все USB-устройства",
+                command=self.unlock_usb_policies,
+                fg_color="#dc2626",
+                hover_color="#b91c1c",
+                text_color="white"
+            )
+            
+            self.create_action_button(
+                self.center_frame,
+                text="Открыть в regedit (USBSTOR)",
+                command=lambda: self.open_regedit_to_path(
+                    r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\USBSTOR"
+                ),
+                fg_color="#0ea5e9",
+                hover_color="#0284c7"
+            )
+            
+            self.create_action_button(
+                self.center_frame,
+                text="Открыть в regedit (RemovableStorage)",
+                command=lambda: self.open_regedit_to_path(
+                    r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices"
+                ),
+                fg_color="#0ea5e9",
+                hover_color="#0284c7"
+            )
+
+
+
+            
+
+            self.create_action_button(
+                self.center_frame,
+                text="Запретить USB (Start=4)",
+                command=self.disable_usb_quick,
+                fg_color="#f97316",
+                hover_color="#ea580c",
+                text_color="white"
+            )
+
+            self.create_action_button(
+                self.center_frame,
+                text="Включить USB 'только чтение'",
+                command=lambda: self.set_usb_read_only(True),
+                fg_color="#f97316",
+                hover_color="#ea580c"
+            )
+
+            self.create_action_button(
+                self.center_frame,
+                text="Выключить USB 'только чтение'",
+                command=lambda: self.set_usb_read_only(False),
+                fg_color="#22c55e",
+                hover_color="#16a34a"
+            )            
+            
+
+        elif category == "Autorun Pro":
             self.create_action_button(
             self.center_frame,
-            text="Сканировать автозагрузку",
-            command=self.scan_autorun,
+            text="Открыть Autorun Analyzer Pro",
+            command=self.open_autorun_pro,
             fg_color="#8b5cf6",
-            hover_color="#7c3aed"
-            )
-            self.create_action_button(
-            self.center_frame,
-            text="Редактор автозагрузки (таблица)",
-            command=self.open_autorun_editor,
-            fg_color="#6366f1",
-            hover_color="#4f46e5",
-            text_color="white"
-            )
-            self.create_action_button(
-            self.center_frame,
-            text="Очистить всё (опасно)",
-            command=self.unlock_autorun,
-            fg_color="#ef4444",
-            hover_color="#dc2626",
-            text_color="white"
-            )
+            hover_color="#7c3aed",
+            height=60,
+            font=("Segoe UI", 16, "bold")
+        )
         elif category == "Питание":
             self.create_action_button(
             self.center_frame,
@@ -398,6 +721,13 @@ class RegistryUnlocker(ctk.CTk):
             )
             
 
+
+
+
+
+
+
+
     # ─── Методы сканирования и очистки ────────────────────────────────
 
     def start_progress(self):
@@ -467,32 +797,90 @@ class RegistryUnlocker(ctk.CTk):
         threading.Thread(target=self._unlock_all_debuggers_thread, daemon=True).start()
 
     def _unlock_all_debuggers_thread(self):
-        count = 0
+        removed = 0
+        base_path = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
+        
         try:
-            base = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options", 0, winreg.KEY_READ | winreg.KEY_WRITE)
+            # Открываем базовый ключ с правами на перечисление и удаление
+            base_key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base_path, 0,
+                                      winreg.KEY_READ | winreg.KEY_WRITE | winreg.KEY_ENUMERATE_SUB_KEYS)
+            
             i = 0
             while True:
                 try:
-                    sub_name = winreg.EnumKey(base, i)
+                    sub_name = winreg.EnumKey(base_key, i)
                     i += 1
-                    sub = winreg.OpenKey(base, sub_name, 0, winreg.KEY_READ | winreg.KEY_WRITE)
+                    
                     try:
-                        winreg.DeleteValue(sub, "Debugger")
-                        self.log(f"Удалено: {sub_name}")
-                        count += 1
-                    except FileNotFoundError:
-                        pass
-                    winreg.CloseKey(sub)
-                except OSError:
+                        sub_key = winreg.OpenKey(base_key, sub_name, 0,
+                                                 winreg.KEY_READ | winreg.KEY_WRITE)
+                        
+                        # Проверяем, есть ли Debugger
+                        has_debugger = False
+                        debugger_value = None
+                        j = 0
+                        while True:
+                            try:
+                                val_name, val_data, val_type = winreg.EnumValue(sub_key, j)
+                                j += 1
+                                if val_name == "Debugger":
+                                    has_debugger = True
+                                    debugger_value = val_data
+                                    self.log(f"Найден Debugger в {sub_name} → {val_data}")
+                            except OSError:
+                                break
+                            
+                        if has_debugger:
+                            # Удаляем значение Debugger
+                            try:
+                                winreg.DeleteValue(sub_key, "Debugger")
+                                removed += 1
+                                self.log(f"Удалён Debugger из {sub_name}")
+                            except:
+                                pass
+                            
+                            # Проверяем, пустой ли ключ теперь (только стандартные значения или пусто)
+                            # Если пустой — удаляем весь subkey
+                            values_left = []
+                            try:
+                                k = 0
+                                while True:
+                                    values_left.append(winreg.EnumValue(sub_key, k)[0])
+                                    k += 1
+                            except OSError:
+                                pass
+                            
+                            if not values_left or (len(values_left) == 1 and "Debugger" in values_left):  # был только он
+                                try:
+                                    winreg.DeleteKey(base_key, sub_name)
+                                    self.log(f"Удалён пустой ключ {sub_name}")
+                                    removed += 1  # считаем как удаление записи
+                                except PermissionError:
+                                    self.log(f"Нет прав удалить ключ {sub_name}", error=True)
+                                except OSError as e:
+                                    self.log(f"Не удалось удалить ключ {sub_name}: {e}", error=True)
+                        
+                        winreg.CloseKey(sub_key)
+                    except PermissionError as e:
+                        self.log(f"Отказано в доступе к ключу {sub_name} (защищённый, пропускаем): {e}", warning=True)
+                        continue  # ← важно: продолжаем перебор следующих ключей!
+                    
+                except OSError:  # больше нет субключей
                     break
-            winreg.CloseKey(base)
-            self.log(f"{T['removed']} {count}")
+                
+            winreg.CloseKey(base_key)
+            
+            if removed > 0:
+                self.log(f"Очистка IFEO завершена. Удалено: {removed} элементов/ключей")
+            else:
+                self.log("Ничего не найдено для удаления в IFEO")
+        
         except PermissionError:
-            self.log("Нет прав. Запустите от имени администратора.", error=True)
+            self.log("Нет прав администратора на HKLM\\...\\IFEO", error=True)
         except Exception as e:
-            self.log(f"{T['error']} {str(e)}", error=True)
-        finally:
-            self.after(0, self.stop_progress)
+            self.log(f"Ошибка очистки IFEO: {str(e)}", error=True)
+        
+        self.after(0, self.stop_progress)
 
     # ─── DisallowRun ──────────────────────────────────────────────────
 
@@ -503,38 +891,43 @@ class RegistryUnlocker(ctk.CTk):
 
     def _scan_disallowrun_thread(self):
         found = False
-        try:
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", 0, winreg.KEY_READ)
-            try:
-                val, _ = winreg.QueryValueEx(key, "DisallowRun")
-                self.log(f"DisallowRun = {val}")
-                found = True
-            except FileNotFoundError:
-                pass
-            winreg.CloseKey(key)
+        locations = [
+            (winreg.HKEY_CURRENT_USER,  "HKCU", r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"),
+            (winreg.HKEY_LOCAL_MACHINE, "HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer"),
+        ]
 
-            subkey_path = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\DisallowRun"
+        for hive, short, base_path in locations:
             try:
-                sub = winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey_path, 0, winreg.KEY_READ)
-                i = 0
-                while True:
-                    try:
-                        name, value, _ = winreg.EnumValue(sub, i)
-                        i += 1
-                        self.log(f"Запрещено: {value} (№{name})")
-                        found = True
-                    except OSError:
-                        break
-                winreg.CloseKey(sub)
-            except FileNotFoundError:
-                pass
+                key = winreg.OpenKey(hive, base_path, 0, winreg.KEY_READ)
+                try:
+                    val, _ = winreg.QueryValueEx(key, "DisallowRun")
+                    self.log(f"[{short}] DisallowRun = {val}")
+                    found = True
+                except FileNotFoundError:
+                    pass
 
-            if not found:
-                self.log(T["no_found"])
-        except Exception as e:
-            self.log(f"{T['error']} {str(e)}", error=True)
-        finally:
-            self.after(0, self.stop_progress)
+                sub_path = base_path + r"\DisallowRun"
+                try:
+                    sub = winreg.OpenKey(hive, sub_path, 0, winreg.KEY_READ)
+                    i = 0
+                    while True:
+                        try:
+                            name, value, _ = winreg.EnumValue(sub, i)
+                            i += 1
+                            self.log(f"[{short}\\DisallowRun] {value} (№{name})")
+                            found = True
+                        except OSError:
+                            break
+                    winreg.CloseKey(sub)
+                except FileNotFoundError:
+                    pass
+                winreg.CloseKey(key)
+            except Exception as e:
+                self.log(f"Ошибка чтения {short}: {str(e)}", error=True)
+
+        if not found:
+            self.log(T["no_found"])
+        self.after(0, self.stop_progress)
 
     def unlock_disallowrun(self):
         if not messagebox.askyesno("Подтверждение", T["confirm_disallow"]):
@@ -546,35 +939,40 @@ class RegistryUnlocker(ctk.CTk):
 
     def _unlock_disallowrun_thread(self):
         removed = False
-        try:
-            base_path = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
-            base = winreg.OpenKey(winreg.HKEY_CURRENT_USER, base_path, 0, winreg.KEY_READ | winreg.KEY_WRITE)
+        locations = [
+            (winreg.HKEY_CURRENT_USER,  r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer"),
+        ]
 
+        for hive, base_path in locations:
             try:
-                winreg.DeleteValue(base, "DisallowRun")
-                self.log("Удалён параметр DisallowRun")
-                removed = True
-            except FileNotFoundError:
-                pass
+                key = winreg.OpenKey(hive, base_path, 0, winreg.KEY_READ | winreg.KEY_WRITE)
+                try:
+                    winreg.DeleteValue(key, "DisallowRun")
+                    self.log(f"Удалён DisallowRun в { 'HKCU' if hive == winreg.HKEY_CURRENT_USER else 'HKLM' }")
+                    removed = True
+                except FileNotFoundError:
+                    pass
 
-            sub_path = base_path + r"\DisallowRun"
-            try:
-                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, sub_path)
-                self.log("Удалён список запрещённых программ")
-                removed = True
-            except FileNotFoundError:
-                pass
+                sub_path = base_path + r"\DisallowRun"
+                try:
+                    winreg.DeleteKey(hive, sub_path)
+                    self.log(f"Удалён ключ DisallowRun в { 'HKCU' if hive == winreg.HKEY_CURRENT_USER else 'HKLM' }")
+                    removed = True
+                except FileNotFoundError:
+                    pass
+                winreg.CloseKey(key)
+            except PermissionError:
+                self.log(f"Нет прав на запись в { 'HKCU' if hive == winreg.HKEY_CURRENT_USER else 'HKLM' }", error=True)
+            except Exception as e:
+                self.log(f"Ошибка очистки { 'HKCU' if hive == winreg.HKEY_CURRENT_USER else 'HKLM' }: {str(e)}", error=True)
 
-            winreg.CloseKey(base)
+        if removed:
+            self.log("Очистка завершена. Может потребоваться перезапуск explorer.exe")
+        else:
+            self.log("Ничего не найдено для удаления.")
+        self.after(0, self.stop_progress)
 
-            if removed:
-                self.log("Очистка завершена. Перезагрузка: не требуется.")
-            else:
-                self.log("Ничего не найдено для удаления.")
-        except Exception as e:
-            self.log(f"{T['error']} {str(e)}", error=True)
-        finally:
-            self.after(0, self.stop_progress)
 
 
 
@@ -845,16 +1243,25 @@ class RegistryUnlocker(ctk.CTk):
             self.log("Права администратора: отсутствуют", error=True)
 
     AUTORUN_LOCATIONS = [
-        # Run / RunOnce
-        (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Run", "Run (машина)"),
-        (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\RunOnce", "RunOnce (машина)"),
-        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", "Run (пользователь)"),
-        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\RunOnce", "RunOnce (пользователь)"),
-        
-        # Winlogon
-        (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon", "Winlogon (Shell / Userinit / Notify)"),
-        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon", "Winlogon HKCU"),
+        # Основные точки запуска программ
+        (winreg.HKEY_CURRENT_USER,   r"Software\Microsoft\Windows\CurrentVersion\Run",         "Run (пользователь)"),
+        (winreg.HKEY_LOCAL_MACHINE,  r"Software\Microsoft\Windows\CurrentVersion\Run",         "Run (машина)"),
+        (winreg.HKEY_CURRENT_USER,   r"Software\Microsoft\Windows\CurrentVersion\RunOnce",     "RunOnce (пользователь)"),
+        (winreg.HKEY_LOCAL_MACHINE,  r"Software\Microsoft\Windows\CurrentVersion\RunOnce",     "RunOnce (машина)"),
+
+        # Winlogon — только Shell и Userinit (остальное — не автозагрузка программ)
+        (winreg.HKEY_LOCAL_MACHINE,  r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon", "Winlogon Shell / Userinit"),
+
+        # AppInit_DLLs — классика для инъекций DLL
+        (winreg.HKEY_LOCAL_MACHINE,  r"Software\Microsoft\Windows NT\CurrentVersion\Windows",  "AppInit_DLLs"),
+
+        # Boot Execute — сессионные менеджеры и известные DLL
+        (winreg.HKEY_LOCAL_MACHINE,  r"System\CurrentControlSet\Control\Session Manager",     "BootExecute / KnownDlls"),
+
+        # Wow6432Node — для 32-битных программ на 64-битной системе
+        (winreg.HKEY_LOCAL_MACHINE,  r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\Run", "Run (Wow6432Node)"),
     ]
+
 
     def _scan_autorun_thread(self):
             found_items = []
@@ -950,7 +1357,8 @@ class RegistryUnlocker(ctk.CTk):
             self.start_progress()
             threading.Thread(target=self._unlock_autorun_thread, daemon=True).start()
 
-    def open_autorun_editor(self):
+    def open_autorun_editor(self, item):
+
         """Окно редактора автозагрузки с возможностью удаления"""
         win = ctk.CTkToplevel(self)
         win.title("Редактор автозагрузки")
@@ -972,8 +1380,15 @@ class RegistryUnlocker(ctk.CTk):
 
         widths = [220, 220, 350, 280, 100]
         for i, h in enumerate(headers):
-            lbl = ctk.CTkLabel(header_row, text=h, font=("Segoe UI", 12, "bold"), 
-                               width=widths[i], anchor="w", padx=10)
+            lbl = ctk.CTkLabel(
+                header_row,
+                text=h,
+                width=widths[i],
+                wraplength=widths[i] - 20,
+                anchor="w",
+                padx=10
+            )
+
             lbl.pack(side="left")
 
         self.autorun_rows = []  # для хранения строк
@@ -993,16 +1408,17 @@ class RegistryUnlocker(ctk.CTk):
                 row = ctk.CTkFrame(table_frame, fg_color="transparent")
                 row.pack(fill="x", pady=2)
 
-                # Источник
-                ctk.CTkLabel(row, text=item["location"], width=widths[0], anchor="w", padx=10).pack(side="left")
-                # Имя
-                ctk.CTkLabel(row, text=item["key"], width=widths[1], anchor="w", padx=10).pack(side="left")
-                # Значение (обрезаем длинные)
+                ctk.CTkLabel(row, text=item["location"], width=widths[0], anchor="w", padx=10, wraplength=widths[0]-20).pack(side="left")
+                ctk.CTkLabel(row, text=item["key"], width=widths[1], anchor="w", padx=10, wraplength=widths[1]-20).pack(side="left")
                 val_text = item["value"][:70] + "..." if len(item["value"]) > 70 else item["value"]
-                val_lbl = ctk.CTkLabel(row, text=val_text, width=widths[2], anchor="w", padx=10)
-                val_lbl.pack(side="left")
-                # Путь
-                ctk.CTkLabel(row, text=item["path"], width=widths[3], anchor="w", padx=10).pack(side="left")
+                ctk.CTkLabel(row, text=val_text, width=widths[2], anchor="w", padx=10, wraplength=widths[2]-20).pack(side="left")
+                ctk.CTkLabel(row, text=item["path"], width=widths[3], anchor="w", padx=10, wraplength=widths[3]-20).pack(side="left")
+                
+                sig = item.get("signature", "—")
+                sig_color = "#22c55e" if "Trusted" in sig or "Microsoft" in sig else \
+                            "#ef4444" if "Unsigned" in sig or "Suspicious" in sig else "gray"
+
+                ctk.CTkLabel(row, text=sig, width=140, anchor="w", padx=10, text_color=sig_color).pack(side="left")
 
                 # Кнопка удаления
                 delete_btn = ctk.CTkButton(
@@ -1067,7 +1483,6 @@ class RegistryUnlocker(ctk.CTk):
         refresh_callback()
 
     def _get_autorun_items(self):
-        """Возвращает список всех найденных элементов автозагрузки (как в scan_autorun)"""
         items = []
 
         # Реестр
@@ -1079,15 +1494,33 @@ class RegistryUnlocker(ctk.CTk):
                     try:
                         name, value, vtype = winreg.EnumValue(key, i)
                         i += 1
-                        if vtype in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
-                            items.append({
-                                "location": desc,
-                                "key": name,
-                                "value": value,
-                                "path": path,
-                                "hive": hive,
-                                "type": "registry"
-                            })
+
+                        # Фильтр мусора: пропускаем типичные неисполняемые значения
+                        if name in ["CachedLogonsCount", "LegalNoticeCaption", "LegalNoticeText",
+                                    "PowerdownAfterShutdown", "PreCreateKnownFolders", "ReportBootOk",
+                                    "AutoLogonSID", "LastUsedUserName", "DeviceNotSelectedTimeout",
+                                    "TransmissionRetryTimeout", "Win32kLastWriteTime", "scremoveoption"]:
+                            continue
+
+                        # Пропускаем нулевые/пустые значения
+                        if vtype == winreg.REG_DWORD and value == 0:
+                            continue
+                        if vtype == winreg.REG_SZ and (value.strip() == "" or value.strip() == "0"):
+                            continue
+
+                        # Для Winlogon оставляем только Shell и Userinit
+                        if "Winlogon" in desc and name not in ["Shell", "Userinit", "ShellAppRuntime", "ShellInfrastructure"]:
+                            continue
+
+                        file_path = self._extract_file_path(value)
+                        items.append({
+                            "location": desc,
+                            "key": name,
+                            "value": value,
+                            "path": path,
+                            "hive": hive,
+                            "type": "registry"
+                        })
                     except OSError:
                         break
                 winreg.CloseKey(key)
@@ -1103,11 +1536,12 @@ class RegistryUnlocker(ctk.CTk):
         for sp in startup_paths:
             if os.path.exists(sp):
                 for file in os.listdir(sp):
+                    full = os.path.join(sp, file)
                     if file.lower().endswith(('.lnk', '.exe', '.bat', '.cmd', '.vbs', '.js', '.ps1')):
                         items.append({
                             "location": "Startup Folder",
                             "key": file,
-                            "value": os.path.join(sp, file),
+                            "value": full,
                             "path": sp,
                             "hive": None,
                             "type": "file"
@@ -1376,6 +1810,1161 @@ class RegistryUnlocker(ctk.CTk):
             return ctypes.windll.shell32.IsUserAnAdmin() != 0
         except:
             return False
+
+
+
+
+    def open_autorun_pro(self):
+        self.log("Открытие Autorun Analyzer Pro...")
+        self.start_progress()
+        threading.Thread(target=self._scan_autorun_thread, daemon=True).start()
+        
+        def after_scan():
+            self.stop_progress()
+            self.open_autorun_editor(None)
+        self.after(500, after_scan)
+
+
+
+    def _get_advanced_autorun_items(self):
+        items = []
+
+        # Реестр (Run, RunOnce, Winlogon и др.)
+        for hive, path, desc in self.AUTORUN_LOCATIONS:
+            try:
+                key = winreg.OpenKey(hive, path, 0, winreg.KEY_READ)
+                i = 0
+                while True:
+                    try:
+                        name, value, _ = winreg.EnumValue(key, i)
+                        i += 1
+                        file_path = self._extract_file_path(value)
+                        hash_val = self._get_file_hash(file_path) if file_path else "—"
+                        sig = self._get_signature_status(file_path) if file_path else "—"
+
+                        items.append({
+                            "location": desc,
+                            "key": name,
+                            "value": value,
+                            "path": path,
+                            "hive": hive,
+                            "type": "registry",
+                            "hash": hash_val,
+                            "signature": sig
+                        })
+                    except OSError:
+                        break
+                winreg.CloseKey(key)
+            except:
+                pass
+
+        # Startup Folder
+        import os
+        startup_paths = [
+            os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"),
+            os.path.expandvars(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup")
+        ]
+        for sp in startup_paths:
+            if os.path.exists(sp):
+                for file in os.listdir(sp):
+                    full = os.path.join(sp, file)
+                    if file.lower().endswith(('.lnk', '.exe', '.bat', '.cmd', '.vbs', '.js', '.ps1')):
+                        hash_val = self._get_file_hash(full)
+                        sig = self._get_signature_status(full)
+                        items.append({
+                            "location": "Startup Folder",
+                            "key": file,
+                            "value": full,
+                            "path": sp,
+                            "hive": None,
+                            "type": "file",
+                            "hash": hash_val,
+                            "signature": sig
+                        })
+
+        return items
+
+    def _extract_file_path(self, value):
+        """Пытается извлечь путь к исполняемому файлу из значения реестра"""
+        import re
+        match = re.search(r'([a-zA-Z]:\\[^"]+?\.(exe|bat|cmd|vbs|js|ps1))', value, re.IGNORECASE)
+        return match.group(1) if match else None
+
+    def _get_file_hash(self, path):
+        """Вычисляет SHA256 хеш файла"""
+        if not path or not os.path.exists(path):
+            return "—"
+        try:
+            import hashlib
+            sha256 = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(4096), b""):
+                    sha256.update(chunk)
+            return sha256.hexdigest()[:16] + "..."
+        except:
+            return "Ошибка"
+
+    def _get_signature_status(self, path):
+        if not path or not os.path.exists(path):
+            return "—"
+
+        try:
+            result = subprocess.run(
+                ['powershell', '-NoProfile', '-Command',
+                 f'(Get-AuthenticodeSignature "{path}").Status'],
+                capture_output=True, text=True, timeout=5
+            )
+            status = result.stdout.strip()
+
+            if "Valid" in status:
+                signer = subprocess.run(
+                    ['powershell', '-NoProfile', '-Command',
+                     f'(Get-AuthenticodeSignature "{path}").SignerCertificate.Subject'],
+                    capture_output=True, text=True, timeout=4
+                ).stdout.strip().lower()
+
+                if "microsoft" in signer:
+                    return "Trusted (Microsoft)"
+                elif "adobe" in signer or "google" in signer or "apple" in signer or "mozilla" in signer:
+                    return "Trusted (известный вендор)"
+                else:
+                    return "Подписан"
+            elif "NotSigned" in status:
+                return "Unsigned (без подписи)"
+            elif "HashMismatch" in status:
+                return "Suspicious (повреждена подпись)"
+            else:
+                return "Unknown"
+        except:
+            return "Unsigned"
+
+    def open_task_manager(self):
+        win = ctk.CTkToplevel(self)
+        win.title("Диспетчер задач")
+        win.geometry("1400x850")
+        win.transient(self)
+        win.grab_set()
+
+        ctk.CTkLabel(win, text="Диспетчер задач", font=("Segoe UI", 18, "bold")).pack(pady=15)
+
+        # Панель управления
+        controls = ctk.CTkFrame(win, fg_color="transparent")
+        controls.pack(fill="x", padx=15, pady=5)
+
+        ctk.CTkLabel(controls, text="Поиск:").pack(side="left", padx=5)
+        search_entry = ctk.CTkEntry(controls, width=350)
+        search_entry.pack(side="left", padx=5)
+
+        sort_var = tk.StringVar(value="Память ↓")
+        sort_menu = ctk.CTkOptionMenu(controls, values=["PID ↑", "PID ↓", "Имя ↑", "Имя ↓", "Память ↑", "Память ↓"],
+                                      variable=sort_var)
+        sort_menu.pack(side="left", padx=15)
+
+        kill_selected_btn = ctk.CTkButton(controls, text="Завершить выбранные", fg_color="#ef4444", hover_color="#dc2626",
+                                          state="disabled", command=lambda: self._kill_selected_processes(win))
+        kill_selected_btn.pack(side="right", padx=5)
+
+        ctk.CTkButton(controls, text="Обновить", command=lambda: refresh()).pack(side="right", padx=5)
+
+        table_frame = ctk.CTkScrollableFrame(win)
+        table_frame.pack(fill="both", expand=True, padx=15, pady=10)
+
+        selected_pids = set()  # множество выделенных PID
+
+        def refresh():
+            nonlocal selected_pids
+            selected_pids.clear()
+            kill_selected_btn.configure(state="disabled")
+
+            # Очистка старой таблицы
+            for w in table_frame.winfo_children():
+                w.destroy()
+
+            search_text = search_entry.get().lower().strip()
+            sort_option = sort_var.get()
+
+            # Заголовок таблицы
+            header = ctk.CTkFrame(table_frame, fg_color="#2d3748")
+            header.pack(fill="x")
+
+            cols = ["PID", "Имя", "Пользователь", "CPU %", "Память", "Путь", "Запущен"]
+            widths = [80, 200, 120, 80, 110, 400, 110]
+
+            for title, w in zip(cols, widths):
+                ctk.CTkLabel(header, text=title, width=w, anchor="w", padx=8, font=("Segoe UI", 11, "bold")).pack(side="left")
+
+            # Сбор процессов
+            processes = []
+            try:
+                for p in psutil.process_iter(['pid', 'name', 'exe', 'memory_info', 'memory_percent',
+                                              'cpu_percent', 'create_time', 'username']):
+                    try:
+                        info = {
+                            'pid': p.pid,
+                            'name': p.name() or '—',
+                            'user': p.username() or '—',
+                            'cpu_pct': round(p.cpu_percent(interval=0.1), 1),
+                            'mem_mb': round(p.memory_info().rss / 1024 / 1024, 1) if p.memory_info() else 0,
+                            'path': p.exe() or '—',
+                            'start_time': time.strftime("%H:%M:%S", time.localtime(p.create_time())) if p.create_time() else '—'
+                        }
+                        if search_text and search_text not in info['name'].lower() and search_text not in info['path'].lower():
+                            continue
+                        processes.append(info)
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                        continue
+                    
+                # Сортировка
+                if sort_option == "Память ↓":
+                    processes.sort(key=lambda x: x['mem_mb'], reverse=True)
+                elif sort_option == "Память ↑":
+                    processes.sort(key=lambda x: x['mem_mb'])
+                elif sort_option == "PID ↓":
+                    processes.sort(key=lambda x: x['pid'], reverse=True)
+                elif sort_option == "PID ↑":
+                    processes.sort(key=lambda x: x['pid'])
+                elif sort_option == "Имя ↓":
+                    processes.sort(key=lambda x: x['name'].lower(), reverse=True)
+                elif sort_option == "Имя ↑":
+                    processes.sort(key=lambda x: x['name'].lower())
+
+                # Отрисовка строк
+                for info in processes[:500]:  # лимит на случай тысяч процессов
+                    row = ctk.CTkFrame(table_frame, fg_color="transparent")
+                    row.pack(fill="x", pady=1)
+
+                    # Выделение при клике
+                    def on_click(event, pid=info['pid'], r=row):
+                        nonlocal selected_pids
+                        if pid in selected_pids:
+                            selected_pids.remove(pid)
+                            r.configure(fg_color="transparent")
+                        else:
+                            selected_pids.add(pid)
+                            r.configure(fg_color="#374151")  # серый фон выделения
+
+                        kill_selected_btn.configure(state="normal" if selected_pids else "disabled")
+
+                    row.bind("<Button-1>", on_click)
+                    for child in row.winfo_children():
+                        child.bind("<Button-1>", lambda e, pid=info['pid'], r=row: on_click(e, pid, r))
+
+                    # Контекстное меню (ПКМ)
+                    def show_menu(event, pid=info['pid']):
+                        menu = tk.Menu(win, tearoff=0)
+                        menu.add_command(label=f"Завершить {len(selected_pids) if selected_pids else 'процесс'}",
+                                         command=lambda: self._kill_selected_processes(win))
+                        try:
+                            menu.tk_popup(event.x_root, event.y_root)
+                        finally:
+                            menu.grab_release()
+
+                    row.bind("<Button-3>", show_menu)
+                    for child in row.winfo_children():
+                        child.bind("<Button-3>", lambda e, pid=info['pid']: show_menu(e, pid))
+
+                    # Заполнение строки
+                    values = [
+                        str(info['pid']),
+                        info['name'],
+                        info['user'],
+                        f"{info['cpu_pct']}%",
+                        f"{info['mem_mb']} МБ",
+                        info['path'][:60] + "..." if len(info['path']) > 60 else info['path'],
+                        info['start_time'],
+                    ]
+
+                    for val, w in zip(values, widths):
+                        lbl = ctk.CTkLabel(row, text=val, width=w, anchor="w", padx=8, wraplength=w-16)
+                        lbl.pack(side="left")
+
+                    kill_btn = ctk.CTkButton(row, text="⊗", width=30, height=24,
+                                             fg_color="#dc2626", hover_color="#b91c1c",
+                                             command=lambda p=info['pid']: self._kill_process(p, refresh))
+                    kill_btn.pack(side="right", padx=4, pady=2)
+
+            except Exception as e:
+                ctk.CTkLabel(table_frame, text=f"Ошибка: {str(e)}", text_color="#ef4444").pack(pady=40)
+
+        refresh()
+
+
+
+
+
+    def _kill_process(self, pid, refresh_callback):
+        try:
+            p = psutil.Process(pid)
+            p.terminate()
+            self.log(f"Завершён процесс PID {pid}")
+        except Exception as e:
+            self.log(f"Ошибка завершения PID {pid}: {str(e)}", error=True)
+        refresh_callback()
+
+
+    def _kill_selected_processes(self, window):
+        if not selected_pids:
+            messagebox.showinfo("Нет выбора", "Выделите хотя бы один процесс")
+            return
+
+        count = len(selected_pids)
+        if not messagebox.askyesno("Подтверждение", f"Завершить {count} процессов?\nЭто может привести к потере данных."):
+            return
+
+        killed = 0
+        errors = []
+
+        for pid in list(selected_pids):
+            try:
+                p = psutil.Process(pid)
+                p.terminate()
+                killed += 1
+                self.log(f"Завершён процесс PID {pid}")
+            except Exception as e:
+                errors.append(f"PID {pid}: {str(e)}")
+
+        messagebox.showinfo("Результат", f"Завершено: {killed} из {count}\nОшибок: {len(errors)}")
+        if errors:
+            self.log("Ошибки завершения:\n" + "\n".join(errors), error=True)
+
+        refresh()  # обновляем таблицу
+
+    def _get_process_criticality(self, name, path):
+        """Оценка критичности процесса (Low / Medium / High / Critical)"""
+        name_lower = name.lower()
+        path_lower = path.lower() if path else ""
+
+        # Критические системные процессы (нельзя трогать)
+        if name_lower in ["system", "smss.exe", "csrss.exe", "wininit.exe", "services.exe",
+                          "lsass.exe", "svchost.exe", "winlogon.exe", "explorer.exe"]:
+            return "Critical (системный)"
+
+        # Высокая критичность (часто используются малварью)
+        high_risk = ["cmd.exe", "powershell.exe", "wscript.exe", "cscript.exe", "mshta.exe",
+                     "rundll32.exe", "regsvr32.exe", "conhost.exe", "dllhost.exe"]
+        if name_lower in high_risk or "temp" in path_lower or "appdata" in path_lower:
+            return "High (риск)"
+
+        # Средняя (браузеры, подозрительные пути)
+        if "chrome.exe" in name_lower or "firefox.exe" in name_lower or "msedge.exe" in name_lower:
+            return "Medium (браузер)"
+
+        # Всё остальное
+        return "Low"
+    
+
+    def restart_as_admin(self):
+        """Перезапуск программы с правами администратора"""
+        import sys
+        import ctypes
+
+        if self.is_admin():
+            return  # уже админ
+
+        try:
+            # Запускаем себя заново с runas
+            ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, " ".join(sys.argv), None, 1)
+            self.quit()  # закрываем текущий экземпляр
+        except Exception as e:
+            messagebox.showerror("Ошибка", f"Не удалось перезапустить с правами:\n{str(e)}")
+
+    def open_regedit_to_path(self, reg_path):
+        """Открывает regedit и переходит к указанной ветке через LastKey"""
+        try:
+            # Полный путь должен начинаться с HKEY_XXX\...
+            # Если путь уже с HKEY_, оставляем как есть
+            full_path = reg_path
+            if not full_path.startswith("HKEY_") and not full_path.startswith("HK"):
+                full_path = "HKEY_LOCAL_MACHINE\\" + reg_path.lstrip("\\")
+
+            # Записываем в LastKey
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Applets\Regedit",
+                0,
+                winreg.KEY_WRITE
+            )
+            winreg.SetValueEx(key, "LastKey", 0, winreg.REG_SZ, full_path)
+            winreg.CloseKey(key)
+
+            # Запускаем regedit (с -m для множественных экземпляров, если уже открыт)
+            subprocess.Popen(["regedit", "-m"])
+
+            self.log(f"Открыт regedit → {full_path}")
+
+        except PermissionError:
+            self.log("Нет прав на запись в HKCU\\...\\Regedit\\LastKey", error=True)
+            messagebox.showerror("Ошибка", "Запустите программу от имени администратора")
+        except FileNotFoundError:
+            # Ключ Applets\Regedit может не существовать — создаём
+            try:
+                winreg.CreateKey(
+                    winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\CurrentVersion\Applets\Regedit"
+                )
+                # Повторяем попытку
+                self.open_regedit_to_path(reg_path)  # рекурсия 1 раз
+            except Exception as e:
+                self.log(f"Не удалось создать/открыть LastKey: {str(e)}", error=True)
+        except Exception as e:
+            self.log(f"Ошибка открытия regedit: {str(e)}", error=True)
+
+
+
+
+
+
+
+
+#USB
+
+    def scan_usb_policies(self):
+        self.log("Сканирование настроек USB и съёмных носителей...")
+        self.start_progress()
+        threading.Thread(target=self._scan_usb_policies_thread, daemon=True).start()
+
+    def _scan_usb_policies_thread(self):
+        found_restriction = False
+
+        # 1. USBSTOR
+        try:
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                 r"SYSTEM\CurrentControlSet\Services\USBSTOR",
+                                 0, winreg.KEY_READ)
+            try:
+                val, typ = winreg.QueryValueEx(key, "Start")
+                if val == 4:
+                    self.log("USBSTOR → Start = 4 → USB-накопители **отключены**")
+                    found_restriction = True
+                else:
+                    self.log(f"USBSTOR → Start = {val} → включён ({val})")
+            except FileNotFoundError:
+                self.log("Значение 'Start' в USBSTOR не найдено (очень странно, драйвер сломан?)", error=True)
+            winreg.CloseKey(key)
+        except FileNotFoundError:
+            self.log("Ключ USBSTOR отсутствует → USB-накопители не устанавливались никогда", warning=True)  # или info
+        except Exception as e:
+            self.log(f"Ошибка чтения USBSTOR: {str(e)}", error=True)
+
+        # 2. RemovableStorageDevices\Deny_All
+        try:
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                 r"SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices",
+                                 0, winreg.KEY_READ)
+            try:
+                val, _ = winreg.QueryValueEx(key, "Deny_All")
+                if val == 1:
+                    self.log("Deny_All = 1 → все съёмные носители запрещены (политика)")
+                    found_restriction = True
+                else:
+                    self.log(f"Deny_All = {val} (не 1 → не активно)")
+            except FileNotFoundError:
+                self.log("Ключ RemovableStorageDevices/Deny_All не существует → нет такой политики")
+            winreg.CloseKey(key)
+        except FileNotFoundError:
+            self.log("Раздел RemovableStorageDevices не существует → нет групповых политик по USB")
+        except Exception as e:
+            self.log(f"Ошибка чтения RemovableStorageDevices: {str(e)}", error=True)
+
+        if not found_restriction:
+            self.log("Активных ограничений USB/съёмных носителей **не обнаружено** (нормально для большинства ПК)")
+        else:
+            self.log("Обнаружены активные блокировки USB — можно разблокировать кнопкой выше")
+
+
+    def unlock_usb_policies(self):
+        if not messagebox.askyesno("USB", "Разрешить USB-устройства и съёмные носители?\n(удалить блокировки)"):
+            return
+        self.log("Разблокировка USB...")
+        self.start_progress()
+        threading.Thread(target=self._unlock_usb_policies_thread, daemon=True).start()
+
+    def _unlock_usb_policies_thread(self):
+        try:
+            # Восстановить USBSTOR (Start=3)
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Services\USBSTOR", 0, winreg.KEY_WRITE)
+            winreg.SetValueEx(key, "Start", 0, winreg.REG_DWORD, 3)
+            winreg.CloseKey(key)
+            self.log("USBSTOR → Start = 3 (включено)")
+
+            # Удалить Deny_All
+            try:
+                winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\Policies\Microsoft\Windows\RemovableStorageDevices")
+                self.log("Удалён ключ RemovableStorageDevices")
+            except FileNotFoundError:
+                pass
+
+            self.log("Обычно изменения применятся после перезагрузки\nНа моем ПК без перезагрузки сработало, я хз как.")
+        except Exception as e:
+            self.log(f"Ошибка: {str(e)}", error=True)
+        self.after(0, self.stop_progress)
+
+
+    def scan_applocker(self):
+        self.log("Проверка AppLocker / WDAC...")
+        self.start_progress()
+        threading.Thread(target=self._scan_applocker_thread, daemon=True).start()
+
+    def _scan_applocker_thread(self):
+        try:
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-AppLockerPolicy -Effective | Select -ExpandProperty RuleCollections"],
+                capture_output=True, text=True, timeout=8
+            )
+            if "RuleCollection" in result.stdout or len(result.stdout.strip()) > 10:
+                self.log("AppLocker правила обнаружены:")
+                self.log(result.stdout.strip()[:800] + "..." if len(result.stdout) > 800 else result.stdout.strip())
+            else:
+                self.log("AppLocker / WDAC правила не найдены или не активны")
+
+            # WDAC
+            wdac = subprocess.run(
+                ["powershell", "-Command", "(Get-CimInstance -Namespace root\\Microsoft\\Windows\\CI -ClassName MSFT_CIPolicyInfo).PolicyID"],
+                capture_output=True, text=True
+            )
+            if wdac.stdout.strip():
+                self.log(f"WDAC политика активна (PolicyID: {wdac.stdout.strip()})")
+            else:
+                self.log("WDAC не обнаружен")
+        except Exception as e:
+            self.log(f"Ошибка проверки AppLocker/WDAC: {str(e)}", error=True)
+        self.after(0, self.stop_progress)
+
+    def disable_usb_quick(self):
+        if not messagebox.askyesno("Блокировка USB",
+                                  "Запретить все USB-устройства?\n\n"
+                                  "(Start=4 в USBSTOR)\n"
+                                  "Требуется перезагрузка для полного эффекта."):
+            return
+
+        self.log("Быстрая блокировка USB...")
+        self.start_progress()
+        threading.Thread(target=self._disable_usb_thread, daemon=True).start()
+
+    def _disable_usb_thread(self):
+        try:
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Services\USBSTOR", 0,
+                winreg.KEY_WRITE)
+            winreg.SetValueEx(key, "Start", 0, winreg.REG_DWORD, 4)
+            winreg.CloseKey(key)
+            self.log("USBSTOR → Start = 4 (отключено)")
+            self.log("Для применения → перезагрузите компьютер")
+        except PermissionError:
+            self.log("Нет прав администратора", error=True)
+        except FileNotFoundError:
+            self.log("Ключ USBSTOR не найден", error=True)
+        except Exception as e:
+            self.log(f"Ошибка: {str(e)}", error=True)
+        finally:
+            self.after(0, self.stop_progress)
+
+
+    def scan_all_explorer_policies(self):
+        self.log("Сканирование всех популярных ограничений Explorer / System...")
+        self.start_progress()
+        threading.Thread(target=self._scan_all_policies_thread, daemon=True).start()
+
+    def _scan_all_policies_thread(self):
+        global POLICIES_EXPLORER
+        found_count = 0
+        locations = [
+            (winreg.HKEY_CURRENT_USER,  "HKCU"),
+            (winreg.HKEY_LOCAL_MACHINE, "HKLM"),
+        ]
+
+        for hive, short in locations:
+            for name, info in POLICIES_EXPLORER.items():
+                path = info["path"]
+                val_name = info["value"]
+                block_cond = info["block"]
+
+                try:
+                    key = winreg.OpenKey(hive, path, 0, winreg.KEY_READ)
+                    try:
+                        val, _ = winreg.QueryValueEx(key, val_name)
+                        is_blocked = (
+                            callable(block_cond) and block_cond(val)
+                        ) or (
+                            not callable(block_cond) and val == block_cond
+                        )
+
+                        if is_blocked:
+                            self.log(f"[{short}] {name} = {val} → {info['desc']}")
+                            found_count += 1
+                        # else: можно логировать "не активно", но чтобы не засорять — пропускаем
+                    except FileNotFoundError:
+                        pass  # значения нет — ок
+                    winreg.CloseKey(key)
+                except FileNotFoundError:
+                    pass  # пути нет — ок
+                except Exception as e:
+                    self.log(f"Ошибка проверки [{short}\\{path}\\{val_name}]: {e}", error=True)
+
+        if found_count == 0:
+            self.log("Активных ограничений из списка не обнаружено")
+        else:
+            self.log(f"Обнаружено активных ограничений: {found_count}")
+            self.log("Для очистки используйте соответствующие кнопки или добавьте 'Очистить все'")
+
+        self.after(0, self.stop_progress)
+
+
+
+
+
+    def open_debugger_manager(self):
+        if not self.admin_mode:
+            messagebox.showwarning("Права", "Функция требует запуска от имени администратора!")
+            return
+
+        # Создаём модальное окно
+        self.debugger_win = ctk.CTkToplevel(self)
+        self.debugger_win.title("Debugger Manager — Ловушки процессов")
+        self.debugger_win.geometry("1100x700")
+        self.debugger_win.resizable(True, True)
+        self.debugger_win.transient(self)
+        self.debugger_win.grab_set()
+
+        # Сброс состояний
+        if not hasattr(self, 'selected_processes'):
+            self.selected_processes = set()
+        self.selected_processes.clear()
+
+        if not hasattr(self, 'proc_check_vars'):
+            self.proc_check_vars = {}
+        else:
+            self.proc_check_vars.clear()
+
+        # Переменная для счётчика выбранных
+        self.selected_label_var = tk.StringVar(value="Выбрано: ничего")
+
+        # Основная сетка
+        self.debugger_win.grid_columnconfigure(0, weight=1)
+        self.debugger_win.grid_columnconfigure(1, weight=2)
+        self.debugger_win.grid_columnconfigure(2, weight=1)
+        self.debugger_win.grid_rowconfigure(0, weight=1)
+
+        # ─── Левая панель: Запущенные процессы ────────────────────────────────
+        left_frame = ctk.CTkFrame(self.debugger_win, fg_color="transparent")
+        left_frame.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
+
+        ctk.CTkLabel(left_frame, text="Запущенные процессы", font=("Segoe UI", 16, "bold")).pack(pady=10)
+
+        # Поиск + кнопка обновить
+        search_frame = ctk.CTkFrame(left_frame, fg_color="transparent")
+        search_frame.pack(fill="x", pady=5)
+
+        self.proc_search = ctk.CTkEntry(search_frame, placeholder_text="Поиск по имени...")
+        self.proc_search.pack(side="left", fill="x", expand=True, padx=(0, 5))
+
+        ctk.CTkButton(search_frame, text="Обновить", width=80, command=self.refresh_process_list).pack(side="right")
+
+        # Список с чекбоксами
+        self.proc_list_frame = ctk.CTkScrollableFrame(left_frame, fg_color="#1e293b")
+        self.proc_list_frame.pack(fill="both", expand=True, pady=5)
+
+        # ─── Центр: Настройка ловушки ────────────────────────────────────────
+        center_frame = ctk.CTkFrame(self.debugger_win, fg_color="transparent")
+        center_frame.grid(row=0, column=1, sticky="nsew", padx=10, pady=10)
+
+        ctk.CTkLabel(center_frame, text="Настройка ловушки", font=("Segoe UI", 18, "bold")).pack(pady=15)
+
+        # Счётчик
+        ctk.CTkLabel(center_frame, textvariable=self.selected_label_var, text_color="#94a3b8").pack(pady=5)
+
+        # Шаблон замены
+        ctk.CTkLabel(center_frame, text="Шаблон замены:").pack(anchor="w", padx=10, pady=5)
+        self.template_combo = ctk.CTkComboBox(
+            center_frame,
+            values=[
+                "Тихий выход (рекомендуется)",
+                "Пустой cmd (exit)",
+                "Открыть калькулятор скрыто",
+                "Записать в лог и выйти",
+                "Custom команда..."
+            ],
+            state="readonly"
+        )
+        self.template_combo.pack(fill="x", padx=10, pady=5)
+        self.template_combo.bind("<<ComboboxSelected>>", self.on_template_select)
+
+        # Поле команды
+        ctk.CTkLabel(center_frame, text="Команда Debugger:").pack(anchor="w", padx=10, pady=5)
+        self.debugger_cmd_entry = ctk.CTkEntry(center_frame, height=60, font=("Consolas", 12))
+        self.debugger_cmd_entry.pack(fill="x", padx=10, pady=5)
+
+        # Чекбокс скрытого запуска
+        self.hidden_var = tk.BooleanVar(value=True)
+        ctk.CTkCheckBox(
+            center_frame,
+            text="Скрытый запуск (добавить -WindowStyle Hidden и т.п.)",
+            variable=self.hidden_var
+        ).pack(anchor="w", padx=10, pady=5)
+
+        self.blacklist_warning = ctk.CTkLabel(center_frame, text="", text_color="#f87171", wraplength=350)
+        self.blacklist_warning.pack(pady=5)
+
+        # Кнопки действий
+        btn_frame = ctk.CTkFrame(center_frame, fg_color="transparent")
+        btn_frame.pack(pady=20)
+
+        ctk.CTkButton(btn_frame, text="Применить ловушку", fg_color="#dc2626", hover_color="#b91c1c",
+                      command=self.apply_selected_debugger).pack(side="left", padx=10)
+
+        ctk.CTkButton(btn_frame, text="Отмена", fg_color="#4b5563", hover_color="#374151",
+                      command=self.debugger_win.destroy).pack(side="left", padx=10)
+
+        # Предпросмотр
+        preview_label = ctk.CTkLabel(center_frame, text="Предпросмотр:", font=("Segoe UI", 12, "bold"))
+        preview_label.pack(anchor="w", padx=10, pady=(15,5))
+
+        self.preview_text = ctk.CTkTextbox(center_frame, height=80, state="disabled", fg_color="#111827")
+        self.preview_text.pack(fill="x", padx=10)
+
+        # ─── Правая панель: Активные ловушки ────────────────────────────────
+        right_frame = ctk.CTkFrame(self.debugger_win, fg_color="transparent")
+        right_frame.grid(row=0, column=2, sticky="nsew", padx=10, pady=10)
+
+        ctk.CTkLabel(right_frame, text="Активные ловушки (IFEO)", font=("Segoe UI", 16, "bold")).pack(pady=10)
+
+        self.active_list_frame = ctk.CTkScrollableFrame(right_frame, fg_color="#1e293b")
+        self.active_list_frame.pack(fill="both", expand=True, pady=5)
+
+        ctk.CTkButton(right_frame, text="Очистить все ловушки", fg_color="#ef4444", hover_color="#dc2626",
+                      command=self.clear_all_debuggers).pack(pady=15, fill="x", padx=10)
+
+        # ─── Инициализация шаблона по умолчанию (БЕЗ рекурсии!) ─────────────
+        default_template = "Тихий выход (рекомендуется)"
+        self.template_combo.set(default_template)
+
+        # Явно применяем значение шаблона
+        templates = {
+            "Тихий выход (рекомендуется)": r'"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -NoProfile -Command "exit"',
+            "Пустой cmd (exit)": r'"C:\Windows\System32\cmd.exe" /c exit 0',
+            "Открыть калькулятор скрыто": r'"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -Command "Start-Process calc.exe -WindowStyle Hidden"',
+            "Записать в лог и выйти": r'"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -Command "Add-Content C:\\temp\\blocked.log \"Blocked at $(Get-Date)\"; exit"',
+            "Custom команда...": ""
+        }
+
+        self.current_debugger_cmd = templates.get(default_template, "")
+        self.debugger_cmd_entry.delete(0, "end")
+        self.debugger_cmd_entry.insert(0, self.current_debugger_cmd)
+        self.debugger_cmd_entry.configure(state="disabled")
+        self.update_preview(self.current_debugger_cmd)
+
+        # Загружаем данные
+        self.refresh_process_list()
+        self.refresh_active_debuggers()
+
+
+    def refresh_process_list(self):
+        for widget in self.proc_list_frame.winfo_children():
+            widget.destroy()
+
+        if not PSUTIL_OK:
+            ctk.CTkLabel(self.proc_list_frame, text="psutil не установлен", text_color="#ef4444").pack(pady=20)
+            return
+
+        filter_text = self.proc_search.get().lower().strip()
+
+        processes = []
+        for p in psutil.process_iter(['pid', 'name', 'exe', 'username']):
+            try:
+                info = p.info
+                if filter_text and filter_text not in info['name'].lower():
+                    continue
+                processes.append(info)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                pass
+
+
+
+        self.proc_check_vars = {}
+        self.selected_processes.clear()   # если нужно сбросить выбор
+
+        sorted_processes = sorted(processes, key=lambda x: x['name'].lower())[:300]
+
+        for proc in sorted_processes:
+            name = proc['name']
+            pid = proc['pid']
+
+
+            path = proc.get('exe', 'N/A')  
+            if path is None:
+                path = '[нет пути / системный процесс]'
+            elif len(path) > 60:
+                path = path[:57] + '...'
+
+            # создаём строку
+            row = ctk.CTkFrame(self.proc_list_frame, fg_color="transparent")
+            row.pack(fill="x", pady=2, padx=5)
+
+            var = tk.BooleanVar(value=False)
+            self.proc_check_vars[name] = var   # ключ — имя exe, значение — переменная
+
+            chk = ctk.CTkCheckBox(
+                row,
+                text=f"{name} (PID {pid})   →   {path}",
+                variable=var,
+                font=("Segoe UI", 12),
+                command=lambda n=name, v=var: self.toggle_process(n, v.get())
+            )
+            chk.pack(side="left", fill="x", expand=True)
+
+        if not sorted_processes:
+            ctk.CTkLabel(self.proc_list_frame, text="Процессы не найдены", text_color="gray").pack(pady=20)
+
+    def toggle_process(self, name, value):
+        if value == 1:
+            self.selected_processes.add(name)
+        else:
+            self.selected_processes.discard(name)
+        count = len(self.selected_processes)
+        self.selected_label_var.set(f"Выбрано: {count} процесс(ов)" if count else "Выбрано: ничего")
+
+    def on_template_select(self, event):
+        templates = {
+            "Тихий выход (рекомендуется)": 
+                r'"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -NoProfile -Command "exit"',
+            "Пустой cmd (exit)": 
+                r'"C:\Windows\System32\cmd.exe" /c exit 0',
+            "Открыть калькулятор скрыто": 
+                r'"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -Command "Start-Process calc.exe -WindowStyle Hidden"',
+            "Записать в лог и выйти": 
+                r'"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -WindowStyle Hidden -Command "Add-Content C:\\temp\\blocked.log \"Blocked at $(Get-Date)\"; exit"',
+            "Custom команда...": ""
+        }
+
+        selected = self.template_combo.get()
+        
+        self.on_template_select(None)  
+        cmd = templates.get(selected, "")
+
+        self.current_debugger_cmd = cmd  # ← сохраняем здесь
+
+        self.debugger_cmd_entry.delete(0, "end")
+        self.debugger_cmd_entry.insert(0, cmd)
+
+        if selected == "Custom команда...":
+            self.debugger_cmd_entry.configure(state="normal")
+            self.debugger_cmd_entry.focus_set()
+        else:
+            self.debugger_cmd_entry.configure(state="disabled")
+
+        self.update_preview(cmd)
+
+    def update_preview(self, cmd):
+        self.preview_text.configure(state="normal")
+        self.preview_text.delete("0.0", "end")
+        self.preview_text.insert("0.0", cmd or "Введите команду...")
+        self.preview_text.configure(state="disabled")
+
+    def apply_selected_debugger(self):
+        # Определяем, откуда брать команду
+        selected_template = self.template_combo.get()
+        if selected_template == "Custom команда...":
+            cmd = self.debugger_cmd_entry.get().strip()
+        else:
+            cmd = self.current_debugger_cmd.strip()
+
+        if not cmd:
+            messagebox.showwarning("Ошибка", "Команда Debugger не задана")
+            return
+
+        if not self.selected_processes:
+            messagebox.showwarning("Ошибка", "Выберите хотя бы один процесс")
+            return
+
+        preview = f"Значение Debugger:\n{cmd}"
+        if not messagebox.askyesno("Подтверждение", 
+                                  f"Установить ловушку для {len(self.selected_processes)} процессов?\n\n{preview}"):
+            return
+
+        success = 0
+        skipped = 0
+
+        for exe in self.selected_processes:
+            lower_exe = exe.lower()
+            if lower_exe in ["explorer.exe", "svchost.exe", "lsass.exe", "csrss.exe", 
+                            "winlogon.exe", "services.exe", "ntoskrnl.exe", "smss.exe"]:
+                self.log(f"Пропущен критический процесс: {exe}", error=True)
+                skipped += 1
+                continue
+
+            key_path = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\\" + exe
+
+            try:
+                key = winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, key_path)
+                winreg.SetValueEx(key, "Debugger", 0, winreg.REG_SZ, cmd)
+                winreg.CloseKey(key)
+                self.log(f"Установлена ловушка: {exe} → {cmd}")
+                success += 1
+            except PermissionError:
+                self.log("Нет прав администратора на HKLM", error=True)
+                break
+            except Exception as e:
+                self.log(f"Ошибка для {exe}: {str(e)}", error=True)
+
+        msg = f"Успешно установлено: {success}"
+        if skipped:
+            msg += f"\nПропущено критических: {skipped}"
+        messagebox.showinfo("Результат", msg)
+
+        self.refresh_active_debuggers()
+
+    def refresh_active_debuggers(self):
+        for widget in self.active_list_frame.winfo_children():
+            widget.destroy()
+
+        base_path = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options"
+        try:
+            base_key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base_path, 0, winreg.KEY_READ)
+            i = 0
+            while True:
+                try:
+                    sub_name = winreg.EnumKey(base_key, i)
+                    i += 1
+                    sub_key = winreg.OpenKey(base_key, sub_name, 0, winreg.KEY_READ)
+                    try:
+                        dbg, _ = winreg.QueryValueEx(sub_key, "Debugger")
+                        row = ctk.CTkFrame(self.active_list_frame, fg_color="transparent")
+                        row.pack(fill="x", pady=3, padx=5)
+
+                        ctk.CTkLabel(row, text=f"{sub_name} → {dbg[:60]}{'...' if len(dbg)>60 else ''}",
+                                     font=("Consolas", 11)).pack(side="left", fill="x", expand=True)
+
+                        ctk.CTkButton(row, text="Удалить", width=80, fg_color="#ef4444", hover_color="#dc2626",
+                                      command=lambda k=sub_name: self.remove_debugger(k)).pack(side="right")
+                    except FileNotFoundError:
+                        pass
+                    winreg.CloseKey(sub_key)
+                except OSError:
+                    break
+            winreg.CloseKey(base_key)
+        except Exception as e:
+            ctk.CTkLabel(self.active_list_frame, text=f"Ошибка чтения IFEO: {e}", text_color="#ef4444").pack(pady=20)
+
+    def remove_debugger(self, exe_name):
+        if not messagebox.askyesno("Удаление", f"Удалить ловушку для {exe_name}?"):
+            return
+
+        key_path = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\\" + exe_name
+        try:
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path, 0, winreg.KEY_WRITE)
+            winreg.DeleteValue(key, "Debugger")
+            winreg.CloseKey(key)
+            self.log(f"Удалена ловушка: {exe_name}")
+            # Если ключ пустой — можно удалить весь ключ, но опционально
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            self.log(f"Ошибка удаления {exe_name}: {e}", error=True)
+
+        self.refresh_active_debuggers()
+
+    def clear_all_debuggers(self):
+        if not messagebox.askyesno("Очистка", "Удалить ВСЕ ловушки IFEO?\nЭто затронет все программы с установленным Debugger!"):
+            return
+        # Здесь можно перебрать все ключи и удалить значение Debugger
+        # Для простоты — пока просто сообщение
+        messagebox.showinfo("В разработке", "Полная очистка всех ловушек пока в разработке.\nИспользуйте удаление по одной.")
+
+
+    def reset_system_language(self):
+        if not messagebox.askyesno("Язык", "Вернуть системный язык на английский (en-US)?\n\nИзменения применятся после перезагрузки."):
+            return
+
+        self.log("Восстановление языка...")
+        self.start_progress()
+        threading.Thread(target=self._reset_language_thread, daemon=True).start()
+
+    def _reset_language_thread(self):
+        try:
+            # PowerShell команда для установки en-US как дефолт
+            cmd = [
+                "powershell",
+                "-Command",
+                "Set-SystemPreferredUILanguage en-US; Set-WinUILanguageOverride en-US; Set-WinUserLanguageList en-US -Force"
+            ]
+            subprocess.run(cmd, check=True, capture_output=True)
+            self.log("Язык системы установлен на en-US. Перезагрузите компьютер.")
+        except Exception as e:
+            self.log(f"Ошибка восстановления языка: {str(e)}", error=True)
+        self.after(0, self.stop_progress)
+
+
+    def reset_system_font(self):
+        if not messagebox.askyesno("Шрифт", "Вернуть стандартный системный шрифт (Segoe UI)?\n\nТребуется перезапуск explorer.exe."):
+            return
+
+        self.log("Восстановление шрифта...")
+        self.start_progress()
+        threading.Thread(target=self._reset_font_thread, daemon=True).start()
+
+    def _reset_font_thread(self):
+        try:
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts", 0, winreg.KEY_WRITE)
+            # Стандартные значения для Segoe UI
+            winreg.SetValueEx(key, "Segoe UI (TrueType)", 0, winreg.REG_SZ, "segoeui.ttf")
+            winreg.SetValueEx(key, "Segoe UI Bold (TrueType)", 0, winreg.REG_SZ, "segoeuib.ttf")
+            winreg.SetValueEx(key, "Segoe UI Italic (TrueType)", 0, winreg.REG_SZ, "segoeuii.ttf")
+            winreg.CloseKey(key)
+            self.log("Шрифт восстановлен. Перезапускаем explorer...")
+            subprocess.run("taskkill /f /im explorer.exe & start explorer.exe", shell=True)
+            self.log("Шрифт применён.")
+        except Exception as e:
+            self.log(f"Ошибка восстановления шрифта: {str(e)}", error=True)
+        self.after(0, self.stop_progress)
+
+    def enable_uac(self):
+        if not messagebox.askyesno("UAC", "Включить UAC (Контроль учётных записей)?\n\nИзменения применятся после перезагрузки."):
+            return
+
+        self.log("Включение UAC...")
+        self.start_progress()
+        threading.Thread(target=self._enable_uac_thread, daemon=True).start()
+
+    def _enable_uac_thread(self):
+        try:
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", 0, winreg.KEY_WRITE)
+            winreg.SetValueEx(key, "EnableLUA", 0, winreg.REG_DWORD, 1)
+            winreg.SetValueEx(key, "ConsentPromptBehaviorAdmin", 0, winreg.REG_DWORD, 5)  # Prompt for consent
+            winreg.SetValueEx(key, "PromptOnSecureDesktop", 0, winreg.REG_DWORD, 1)
+            winreg.CloseKey(key)
+            self.log("UAC включён. Перезагрузите компьютер для применения.")
+        except Exception as e:
+            self.log(f"Ошибка включения UAC: {str(e)}", error=True)
+        self.after(0, self.stop_progress)
+
+    def set_usb_read_only(self, enable):
+        desc = "включить" if enable else "выключить"
+        if not messagebox.askyesno("USB", f"{desc.capitalize()} режим 'только чтение' для USB-флешек?\n\nЗапрет записи на съёмные носители. Применится после перезагрузки."):
+            return
+
+        self.log(f"{desc.capitalize()} USB 'только чтение'...")
+        self.start_progress()
+        threading.Thread(target=self._set_usb_read_only_thread, args=(enable,), daemon=True).start()
+
+    def _set_usb_read_only_thread(self, enable):
+        try:
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\StorageDevicePolicies", 0, winreg.KEY_WRITE)
+            val = 1 if enable else 0
+            winreg.SetValueEx(key, "WriteProtect", 0, winreg.REG_DWORD, val)
+            winreg.CloseKey(key)
+            self.log(f"WriteProtect = {val}. Перезагрузите для применения. Для теста — отключите/подключите USB.")
+        except FileNotFoundError:
+            # Ключ не существует — создаём
+            key = winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\StorageDevicePolicies")
+            val = 1 if enable else 0
+            winreg.SetValueEx(key, "WriteProtect", 0, winreg.REG_DWORD, val)
+            winreg.CloseKey(key)
+            self.log(f"Ключ создан, WriteProtect = {val}. Перезагрузите.")
+        except Exception as e:
+            self.log(f"Ошибка: {str(e)}", error=True)
+        self.after(0, self.stop_progress)
+
+    def add_to_startup(self):
+       if not messagebox.askyesno("Автозагрузка", 
+                                 "Добавить программу в автозагрузку текущего пользователя?\n\n"
+                                 "Она будет запускаться при входе в систему."):
+           return
+
+       try:
+           # Получаем полный путь к текущему exe
+           exe_path = sys.executable if getattr(sys, 'frozen', False) else os.path.abspath(__file__)
+           # Если это .py — лучше использовать pythonw.exe + путь к скрипту
+           if not exe_path.lower().endswith('.exe'):
+               exe_path = f'"{sys.executable}" "{os.path.abspath(__file__)}"'
+
+           key = winreg.OpenKey(
+               winreg.HKEY_CURRENT_USER,
+               r"Software\Microsoft\Windows\CurrentVersion\Run",
+               0,
+               winreg.KEY_SET_VALUE
+           )
+           winreg.SetValueEx(key, "FRRUnlocker", 0, winreg.REG_SZ, exe_path)
+           winreg.CloseKey(key)
+
+           self.log("Программа добавлена в автозагрузку (HKCU\\...\\Run)")
+           messagebox.showinfo("Успех", "Добавлено в автозагрузку текущего пользователя.")
+       except PermissionError:
+           self.log("Нет прав на запись в HKCU\\Run", error=True)
+           messagebox.showerror("Ошибка", "Не удалось добавить в автозагрузку.")
+       except Exception as e:
+           self.log(f"Ошибка добавления в автозагрузку: {e}", error=True)
+           messagebox.showerror("Ошибка", str(e))
+    def remove_from_startup(self):
+        if not messagebox.askyesno("Автозагрузка", "Удалить программу из автозагрузки?"):
+            return
+
+        try:
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                0,
+                winreg.KEY_SET_VALUE
+            )
+            winreg.DeleteValue(key, "FRRUnlocker")
+            winreg.CloseKey(key)
+            self.log("Программа удалена из автозагрузки")
+            messagebox.showinfo("Успех", "Удалено из автозагрузки.")
+        except FileNotFoundError:
+            messagebox.showinfo("Инфо", "Запись и так отсутствует.")
+        except Exception as e:
+            self.log(f"Ошибка удаления: {e}", error=True)
+            messagebox.showerror("Ошибка", str(e))
+
+
+    def replace_sethc(self):
+        if not messagebox.askyesno("Sethc.exe", 
+                                  "Заменить sethc.exe (липкие клавиши) на cmd.exe?\n\n"
+                                  "После замены 5× Shift на экране блокировки → cmd с правами SYSTEM.\n"
+                                  "Требуются права администратора. Рискованно!"):
+            return
+
+        sethc_path = r"C:\Windows\System32\sethc.exe"
+        backup_path = r"C:\Windows\System32\sethc.exe.bak"
+        cmd_path = r"C:\Windows\System32\cmd.exe"
+
+        try:
+            # Делаем бэкап, если ещё нет
+            if not os.path.exists(backup_path):
+                os.rename(sethc_path, backup_path)
+                self.log("Создан бэкап: sethc.exe → sethc.exe.bak")
+
+            # Копируем cmd.exe вместо sethc.exe
+            import shutil
+            shutil.copy2(cmd_path, sethc_path)
+            self.log("sethc.exe заменён на cmd.exe")
+
+            # Даём права на запись (на всякий случай)
+            os.system(f'icacls "{sethc_path}" /grant Administrators:F')
+            self.log("Права на sethc.exe обновлены")
+
+            messagebox.showinfo("Успех", 
+                               "Замена выполнена!\n\n"
+                               "Теперь 5 раз Shift на экране блокировки → cmd от SYSTEM.\n"
+                               "Для возврата: переименуйте sethc.exe.bak обратно в sethc.exe")
+        except PermissionError:
+            self.log("Нет прав. Запустите от имени администратора + возможно отключить Secure Boot\n\n\n!ЕСЛИ УЖЕ ЗАПУЩЕНО С АДМИНОМ, ТО ЗАМЕНИТЬ БЕЗ WinRE НЕ ПОЛУЧИТСЯ!\nЭто ограничение работает на запущеной win", error=True)
+            messagebox.showerror("Ошибка", "Нет прав на замену файла.\nПопробуйте запустить от админа.")
+        except Exception as e:
+            self.log(f"Ошибка замены sethc.exe: {e}", error=True)
+            messagebox.showerror("Ошибка", str(e))
+
+    def open_taskmgr_v2(self):
+        try:
+            subprocess.Popen("taskmgr_by_FRRUnlocker.exe")
+            self.log("Открыт Task Manager от FRRUnlocker")
+        except Exception as e:
+            self.log(f"Ошибка запуска Task Manager: {e}", error=True)
+            messagebox.showerror("Ошибка", str(e))
+            
+
 
 if __name__ == "__main__":
     app = RegistryUnlocker()
